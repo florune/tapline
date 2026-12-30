@@ -404,14 +404,16 @@ impl TaplineApp {
         })
         .detach();
 
-        let initial_page = match std::env::var("TAPLINE_START_PAGE").ok().as_deref() {
-            Some("rules") => MainPage::Rules,
-            Some("mobile") => MainPage::Mobile,
-            Some("search") => MainPage::Search,
-            Some("codec") => MainPage::Codec,
-            Some("settings") => MainPage::Settings,
-            _ => MainPage::Traffic,
-        };
+        let (initial_page, initial_settings_section) =
+            match std::env::var("TAPLINE_START_PAGE").ok().as_deref() {
+                Some("rules") => (MainPage::Rules, SettingsSection::Proxy),
+                Some("mobile") => (MainPage::Mobile, SettingsSection::Proxy),
+                Some("search") => (MainPage::Search, SettingsSection::Proxy),
+                Some("codec") => (MainPage::Codec, SettingsSection::Proxy),
+                Some("settings") => (MainPage::Settings, SettingsSection::Proxy),
+                Some("mcp") => (MainPage::Settings, SettingsSection::Mcp),
+                _ => (MainPage::Traffic, SettingsSection::Proxy),
+            };
 
         let mut app = Self {
             backend: backend.clone(),
@@ -453,7 +455,7 @@ impl TaplineApp {
             bp_status_input,
             bp_body_input,
             drawer: ActiveDrawer::None,
-            settings_section: SettingsSection::Proxy,
+            settings_section: initial_settings_section,
             rule_tab: RuleTab::MapLocal,
             rule_name_input,
             rule_pattern_input,

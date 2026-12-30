@@ -18,7 +18,7 @@ use crate::app::{ActiveDrawer, CodeExportLang, CodecMode, MainPage, RuleTab, Set
 use crate::assets::lucide;
 use crate::i18n::{theme_preset_desc, theme_preset_name, tr};
 use crate::theme::{
-    ACCENT_SWATCHES, FS_11, FS_12, FS_14, Palette, R_4, R_6, STATUS_BAR_H, TITLE_BAR_H,
+    ACCENT_SWATCHES, FS_11, FS_12, FS_14, Palette, R_4, R_6, R_PILL, STATUS_BAR_H, TITLE_BAR_H,
     TaplineFont, WEIGHT_MEDIUM, WEIGHT_SEMIBOLD, effective_preset,
 };
 
@@ -3294,13 +3294,37 @@ impl TaplineApp {
         let mcp_running = self.backend.is_mcp_running();
         let mcp_url = format!("http://127.0.0.1:{}/mcp", cfg.mcp.port);
         let mcp_url_copy = mcp_url.clone();
+        let mcp_json_copy = tapline_proxy::snippet_json_for_url(&mcp_url);
+        let client_statuses = tapline_proxy::list_mcp_client_statuses();
+
+        let readonly_tools = [
+            "get_session_overview",
+            "list_requests",
+            "get_request_detail",
+            "search_requests",
+            "get_sse_assembled",
+            "get_ws_frames",
+            "diff_requests",
+            "list_rules",
+        ];
+        let write_tools = [
+            "add_map_local_rule",
+            "add_rewrite_rule",
+            "remove_rule",
+            "replay_request",
+            "clear_session",
+        ];
 
         div()
             .flex()
             .flex_col()
             .gap(px(14.0))
             .child(settings_card(
-                tr(lang, "本地 MCP 服务（让 Claude Code / Antigravity 直接查包）", "Local MCP Server (Connect AI Agents to Live Traffic)"),
+                tr(
+                    lang,
+                    "本地 MCP 服务（让 Antigravity / Claude Code / Codex / Cursor 直接查包）",
+                    "Local MCP Server (Connect AI Agents to Live Traffic)",
+                ),
                 p,
                 div()
                     .flex()
@@ -3312,8 +3336,8 @@ impl TaplineApp {
                             .text_color(p.ink_2)
                             .child(tr(
                                 lang,
-                                "开启后，AI 编码助手可直接查询最近的报错请求、完整请求响应体，或帮你自动生成接口类型与 Mock 规则（默认仅本机回环 + 只读 + 自动脱敏）。",
-                                "Allows local AI agents to query recent errors, inspect requests/responses, or generate types & mocks (localhost-only, read-only & redacted by default).",
+                                "开启后，AI 编码助手可直接查询最近的报错请求、WebSocket 帧、SSE 拼包与双请求 Diff，或在开启写入权限后动态改写/重放接口（默认仅本机回环 + 只读 + 自动脱敏）。",
+                                "Allows local AI agents to inspect recent errors, WS frames, SSE streams, and request diffs—or rewrite/replay traffic when write access is enabled (localhost-only, read-only & redacted by default).",
                             )),
                     )
                     .child(
@@ -3347,7 +3371,11 @@ impl TaplineApp {
                                             false,
                                             cx,
                                         ),
-                                        Ok(false) => this.show_toast(tr(l, "MCP 服务已停止", "MCP stopped"), false, cx),
+                                        Ok(false) => this.show_toast(
+                                            tr(l, "MCP 服务已停止", "MCP stopped"),
+                                            false,
+                                            cx,
+                                        ),
                                         Err(e) => this.show_toast(format!("{e}"), true, cx),
                                     }
                                 }),
@@ -3367,7 +3395,7 @@ impl TaplineApp {
                             ))
                             .child(toggle_chip(
                                 "tog-mcp-write",
-                                tr(lang, "允许写入规则", "Allow Rule Writes"),
+                                tr(lang, "允许写入 / 重放", "Allow Writes & Replay"),
                                 cfg.mcp.allow_write,
                                 p,
                                 cx.listener(|this, _, _, cx| {
@@ -3383,6 +3411,7 @@ impl TaplineApp {
                             .flex()
                             .items_center()
                             .justify_between()
+                            .gap(px(8.0))
                             .p(px(8.0))
                             .rounded(R_4)
                             .bg(p.surface_raised)
@@ -3390,6 +3419,9 @@ impl TaplineApp {
                             .border_color(p.stroke)
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
                                     .mono_text()
                                     .text_size(FS_11)
                                     .text_color(p.ink_2)
@@ -3397,21 +3429,350 @@ impl TaplineApp {
                             )
                             .child(
                                 div()
-                                    .id("copy-mcp-url")
-                                    .px(px(8.0))
-                                    .py(px(3.0))
-                                    .rounded(R_4)
-                                    .cursor_pointer()
-                                    .bg(p.control)
-                                    .border_1()
-                                    .border_color(p.stroke)
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .flex_shrink_0()
+                                    .child(
+                                        div()
+                                            .id("copy-mcp-url")
+                                            .px(px(8.0))
+                                            .py(px(3.0))
+                                            .rounded(R_4)
+                                            .cursor_pointer()
+                                            .bg(p.control)
+                                            .border_1()
+                                            .border_color(p.stroke)
+                                            .hover(|s| s.bg(p.control_hover))
+                                            .text_size(FS_11)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let l = this.lang();
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    mcp_url_copy.clone(),
+                                                ));
+                                                this.show_toast(
+                                                    tr(l, "已复制 MCP 地址", "Copied MCP URL"),
+                                                    false,
+                                                    cx,
+                                                );
+                                            }))
+                                            .child(tr(lang, "复制地址", "Copy URL")),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("copy-mcp-json")
+                                            .px(px(8.0))
+                                            .py(px(3.0))
+                                            .rounded(R_4)
+                                            .cursor_pointer()
+                                            .bg(p.control)
+                                            .border_1()
+                                            .border_color(p.stroke)
+                                            .hover(|s| s.bg(p.control_hover))
+                                            .text_size(FS_11)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let l = this.lang();
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    mcp_json_copy.clone(),
+                                                ));
+                                                this.show_toast(
+                                                    tr(l, "已复制通用 MCP 配置 JSON", "Copied MCP JSON config"),
+                                                    false,
+                                                    cx,
+                                                );
+                                            }))
+                                            .child(tr(lang, "复制配置 JSON", "Copy JSON")),
+                                    ),
+                            ),
+                    ),
+            ))
+            .child(settings_card(
+                tr(lang, "一键安装到 AI 编程工具（自动合并配置，随时可卸载）", "One-Click Install to AI Clients (Safe Merge & Reversible)"),
+                p,
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(FS_11)
+                            .text_color(p.ink_3)
+                            .child(tr(
+                                lang,
+                                "点击「一键安装」会自动将 tapline 写入对应客户端的 MCP 配置文件（保留原有其他 MCP），并自动启动本地 MCP 服务；安装后在对应 AI 客户端里刷新/重启即可使用。",
+                                "Clicking Install merges 'tapline' into the client's MCP config (preserving existing servers) and starts the local MCP server automatically.",
+                            )),
+                    )
+                    .children(client_statuses.into_iter().enumerate().map(|(ix, st)| {
+                        let client = st.client;
+                        let name = st.name;
+                        let path_str = st.config_path.display().to_string();
+                        let url_matches = st.installed_url.as_deref() == Some(mcp_url.as_str());
+                        let is_installed = st.installed;
+                        let detected = st.detected;
+                        let status_label = if is_installed && url_matches {
+                            tr(lang, "已安装", "Installed")
+                        } else if is_installed {
+                            tr(lang, "端口待更新", "Port Outdated")
+                        } else if detected {
+                            tr(lang, "已检测到", "Detected")
+                        } else {
+                            tr(lang, "未安装", "Not Installed")
+                        };
+
+                        div()
+                            .id(("mcp-client-row", ix))
+                            .px(px(10.0))
+                            .py(px(8.0))
+                            .rounded(R_4)
+                            .bg(p.surface_raised)
+                            .border_1()
+                            .border_color(if is_installed && url_matches {
+                                p.success.opacity(0.4)
+                            } else {
+                                p.stroke
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .child(
+                                                div()
+                                                    .text_size(FS_12)
+                                                    .font_weight(WEIGHT_SEMIBOLD)
+                                                    .text_color(p.ink)
+                                                    .child(name),
+                                            )
+                                            .child(
+                                                div()
+                                                    .px(px(6.0))
+                                                    .py(px(1.0))
+                                                    .rounded(R_PILL)
+                                                    .bg(if is_installed && url_matches {
+                                                        p.success_soft
+                                                    } else if is_installed {
+                                                        p.warning_soft
+                                                    } else if detected {
+                                                        p.info_soft
+                                                    } else {
+                                                        p.control
+                                                    })
+                                                    .text_size(px(10.0))
+                                                    .font_weight(WEIGHT_MEDIUM)
+                                                    .text_color(if is_installed && url_matches {
+                                                        p.success
+                                                    } else if is_installed {
+                                                        p.warning
+                                                    } else if detected {
+                                                        p.info
+                                                    } else {
+                                                        p.ink_3
+                                                    })
+                                                    .child(status_label),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .mono_text()
+                                            .text_size(px(10.5))
+                                            .text_color(p.ink_3)
+                                            .child(path_str),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .flex_shrink_0()
+                                    .when(!is_installed || !url_matches, |btns| {
+                                        btns.child(
+                                            div()
+                                                .id(("mcp-install-btn", ix))
+                                                .px(px(10.0))
+                                                .py(px(4.0))
+                                                .rounded(R_4)
+                                                .cursor_pointer()
+                                                .bg(p.accent)
+                                                .hover(|s| s.opacity(0.9))
+                                                .text_size(FS_11)
+                                                .font_weight(WEIGHT_SEMIBOLD)
+                                                .text_color(p.on_accent)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    let l = this.lang();
+                                                    let port = this
+                                                        .settings_mcp_port
+                                                        .read(cx)
+                                                        .value()
+                                                        .trim()
+                                                        .parse::<u16>()
+                                                        .unwrap_or(19090);
+                                                    let url = format!("http://127.0.0.1:{port}/mcp");
+                                                    match tapline_proxy::install_mcp_to_client(client, &url) {
+                                                        Ok(_) => {
+                                                            let started_note = if !this.backend.is_mcp_running() {
+                                                                match this.backend.toggle_mcp(true, port) {
+                                                                    Ok(true) => tr(l, "并已启动 MCP 服务", "and started MCP server"),
+                                                                    _ => "",
+                                                                }
+                                                            } else {
+                                                                ""
+                                                            };
+                                                            this.show_toast(
+                                                                match l {
+                                                                    Language::ZhCn => format!(
+                                                                        "已安装到 {name} {started_note}（重启/刷新 {name} 生效）"
+                                                                    ),
+                                                                    Language::EnUs => format!(
+                                                                        "Installed Tapline MCP to {name} {started_note}"
+                                                                    ),
+                                                                },
+                                                                false,
+                                                                cx,
+                                                            );
+                                                        }
+                                                        Err(e) => this.show_toast(format!("{e}"), true, cx),
+                                                    }
+                                                }))
+                                                .child(if is_installed {
+                                                    tr(lang, "更新端口", "Update Port")
+                                                } else {
+                                                    tr(lang, "一键安装", "Install")
+                                                }),
+                                        )
+                                    })
+                                    .when(is_installed, |btns| {
+                                        btns.child(
+                                            div()
+                                                .id(("mcp-uninstall-btn", ix))
+                                                .px(px(9.0))
+                                                .py(px(4.0))
+                                                .rounded(R_4)
+                                                .cursor_pointer()
+                                                .bg(p.control)
+                                                .border_1()
+                                                .border_color(p.stroke_strong)
+                                                .hover(|s| s.bg(p.control_hover))
+                                                .text_size(FS_11)
+                                                .text_color(p.ink_2)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    let l = this.lang();
+                                                    match tapline_proxy::uninstall_mcp_from_client(client) {
+                                                        Ok(_) => this.show_toast(
+                                                            match l {
+                                                                Language::ZhCn => format!("已从 {name} 卸载 Tapline MCP"),
+                                                                Language::EnUs => format!("Removed Tapline MCP from {name}"),
+                                                            },
+                                                            false,
+                                                            cx,
+                                                        ),
+                                                        Err(e) => this.show_toast(format!("{e}"), true, cx),
+                                                    }
+                                                }))
+                                                .child(tr(lang, "卸载", "Uninstall")),
+                                        )
+                                    }),
+                            )
+                    })),
+            ))
+            .child(settings_card(
+                tr(lang, "内置 13 个 MCP 工具能力一览", "Built-in MCP Tools (13)"),
+                p,
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
                                     .text_size(FS_11)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let l = this.lang();
-                                        cx.write_to_clipboard(ClipboardItem::new_string(mcp_url_copy.clone()));
-                                        this.show_toast(tr(l, "已复制 MCP 地址", "Copied MCP URL"), false, cx);
-                                    }))
-                                    .child(tr(lang, "复制地址", "Copy URL")),
+                                    .font_weight(WEIGHT_SEMIBOLD)
+                                    .text_color(p.ink_2)
+                                    .child(tr(lang, "只读分析工具（默认可用，支持自动脱敏）", "Read-Only Analysis Tools (Always Available)")),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap(px(5.0))
+                                    .children(readonly_tools.iter().map(|t| {
+                                        div()
+                                            .px(px(7.0))
+                                            .py(px(2.5))
+                                            .rounded(R_4)
+                                            .bg(p.surface_raised)
+                                            .border_1()
+                                            .border_color(p.stroke)
+                                            .mono_text()
+                                            .text_size(px(10.5))
+                                            .text_color(p.ink_2)
+                                            .child(*t)
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(FS_11)
+                                    .font_weight(WEIGHT_SEMIBOLD)
+                                    .text_color(if cfg.mcp.allow_write { p.accent } else { p.ink_3 })
+                                    .child(if cfg.mcp.allow_write {
+                                        tr(lang, "主动调试与写操作工具（已开启写入权限）", "Active Debug & Write Tools (Enabled)")
+                                    } else {
+                                        tr(lang, "主动调试与写操作工具（需先开启上方「允许写入 / 重放」）", "Active Debug & Write Tools (Enable 'Allow Writes' Above)")
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap(px(5.0))
+                                    .children(write_tools.iter().map(|t| {
+                                        div()
+                                            .px(px(7.0))
+                                            .py(px(2.5))
+                                            .rounded(R_4)
+                                            .bg(if cfg.mcp.allow_write {
+                                                p.row_selected
+                                            } else {
+                                                p.surface_raised
+                                            })
+                                            .border_1()
+                                            .border_color(if cfg.mcp.allow_write {
+                                                p.accent.opacity(0.4)
+                                            } else {
+                                                p.stroke
+                                            })
+                                            .mono_text()
+                                            .text_size(px(10.5))
+                                            .text_color(if cfg.mcp.allow_write {
+                                                p.accent
+                                            } else {
+                                                p.ink_3
+                                            })
+                                            .child(*t)
+                                    })),
                             ),
                     ),
             ))

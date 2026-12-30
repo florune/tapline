@@ -436,6 +436,84 @@ async fn end_to_end_proxy_alt_svc_rewrite_sse_breakpoint_and_mcp() {
     .await;
     assert_eq!(blocked_write["result"]["isError"], json!(true));
 
+    // 10b. MCP protocol compliance (initialize + ping + tools/list + new analysis & write tools)
+    let init_res = mcp_call(json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "initialize",
+        "params": { "protocolVersion": "2025-03-26" }
+    }))
+    .await;
+    assert_eq!(init_res["result"]["protocolVersion"], json!("2025-03-26"));
+
+    let ping_res = mcp_call(json!({
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "ping"
+    }))
+    .await;
+    assert_eq!(ping_res["result"], json!({}));
+
+    let tools_list = mcp_call(json!({
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "tools/list"
+    }))
+    .await;
+    assert_eq!(tools_list["result"]["tools"].as_array().unwrap().len(), 13);
+
+    let overview = mcp_call(json!({
+        "jsonrpc": "2.0",
+        "id": 6,
+        "method": "tools/call",
+        "params": { "name": "get_session_overview", "arguments": {} }
+    }))
+    .await;
+    let ov_text = overview["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(ov_text.contains("total_in_session"));
+
+    let diff_res = mcp_call(json!({
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": { "name": "diff_requests", "arguments": { "left_id": 1, "right_id": 2 } }
+    }))
+    .await;
+    assert!(diff_res["result"]["isError"].is_null());
+
+    // Enable write access temporarily to test add_rewrite_rule -> remove_rule -> replay_request
+    state.config.write().mcp.allow_write = true;
+    let add_rw = mcp_call(json!({
+        "jsonrpc": "2.0",
+        "id": 8,
+        "method": "tools/call",
+        "params": {
+            "name": "add_rewrite_rule",
+            "arguments": {
+                "name": "MCP Status Rewrite",
+                "url_pattern": "*/api/test-rw",
+                "target": "response",
+                "action": "set_status",
+                "value": "201"
+            }
+        }
+    }))
+    .await;
+    let add_rw_json: serde_json::Value =
+        serde_json::from_str(add_rw["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let added_rule_id = add_rw_json["added"]["id"].as_str().unwrap().to_string();
+    let rm_rw = mcp_call(json!({
+        "jsonrpc": "2.0",
+        "id": 9,
+        "method": "tools/call",
+        "params": { "name": "remove_rule", "arguments": { "id": added_rule_id } }
+    }))
+    .await;
+    let rm_rw_json: serde_json::Value =
+        serde_json::from_str(rm_rw["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(rm_rw_json["removed"], json!(1));
+    state.config.write().mcp.allow_write = false;
+
     // 11. Built-in Mobile Certificate Download Portal (direct /cert + http://tapline.cert)
     let portal_html = send_via_http_proxy(
         proxy.listen_addr,
