@@ -280,7 +280,7 @@ async fn end_to_end_proxy_alt_svc_rewrite_sse_breakpoint_and_mcp() {
         assert!(!out_str.to_ascii_lowercase().contains("alt-svc"));
     }
 
-    // 6. TLS Client Rejection (SSL Pinning simulation -> visible Failed row!)
+    // 6. TLS Client Rejection (Authentic SSL Pinning simulation: real TLS ClientHello with untrusted CA!)
     {
         let mut tcp = TcpStream::connect(proxy.listen_addr).await.unwrap();
         tcp.write_all(b"CONNECT pinned.example.com:443 HTTP/1.1\r\nHost: pinned.example.com:443\r\n\r\n")
@@ -288,9 +288,18 @@ async fn end_to_end_proxy_alt_svc_rewrite_sse_breakpoint_and_mcp() {
             .unwrap();
         let mut head = vec![0u8; 128];
         let _ = tcp.read(&mut head).await;
-        // Send invalid TLS bytes / abort to trigger client handshake failure
-        let _ = tcp.write_all(b"NOT_A_TLS_CLIENT_HELLO").await;
-        drop(tcp);
+        // Real TLS client with an empty RootCertStore rejects Tapline's leaf cert (true SSL Pinning)
+        let untrusted_cfg = ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(RootCertStore::empty())
+        .with_no_client_auth();
+        let untrusted_conn = TlsConnector::from(Arc::new(untrusted_cfg));
+        let server_name = ServerName::try_from("pinned.example.com").unwrap();
+        let res = untrusted_conn.connect(server_name, tcp).await;
+        assert!(res.is_err(), "untrusted TLS client must reject Tapline leaf cert");
         tokio::time::sleep(Duration::from_millis(80)).await;
         let fail_rec = store
             .snapshot_active_records()
@@ -447,6 +456,43 @@ async fn end_to_end_proxy_alt_svc_rewrite_sse_breakpoint_and_mcp() {
     .await;
     assert!(crt_resp.starts_with("HTTP/1.1 200"));
     assert!(crt_resp.contains("BEGIN CERTIFICATE"));
+
+    // 12. Non-TLS protocol inside CONNECT tunnel (e.g., Telegram MTProto / raw TCP on port 443)
+    //     must be automatically sniffed and transparently passed through without InvalidContentType!
+    let raw_echo_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let raw_echo_addr = raw_echo_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        if let Ok((mut s, _)) = raw_echo_listener.accept().await {
+            let mut buf = [0u8; 64];
+            if let Ok(n) = s.read(&mut buf).await {
+                let _ = s.write_all(&buf[..n]).await;
+            }
+        }
+    });
+    let mut non_tls_conn = TcpStream::connect(proxy.listen_addr).await.unwrap();
+    let connect_req = format!(
+        "CONNECT 127.0.0.1:{} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n",
+        raw_echo_addr.port(),
+        raw_echo_addr.port()
+    );
+    non_tls_conn.write_all(connect_req.as_bytes()).await.unwrap();
+    let mut connect_resp = [0u8; 128];
+    let n = non_tls_conn.read(&mut connect_resp).await.unwrap();
+    assert!(String::from_utf8_lossy(&connect_resp[..n]).contains("200"));
+    // Send arbitrary non-TLS binary bytes (first byte 0xef != 0x16, like Telegram MTProto)
+    let payload = [0xefu8, 0x01, 0x02, 0x03, 0x42, 0x99];
+    non_tls_conn.write_all(&payload).await.unwrap();
+    let mut echoed = [0u8; 6];
+    tokio::time::timeout(Duration::from_secs(3), non_tls_conn.read_exact(&mut echoed))
+        .await
+        .expect("non-TLS CONNECT tunnel timed out")
+        .expect("non-TLS CONNECT tunnel closed unexpectedly");
+    assert_eq!(echoed, payload);
+
+    // 13. LAN device discovery via cert portal helper
+    let lan_peer: SocketAddr = "192.168.1.125:54321".parse().unwrap();
+    state.note_lan_device_seen(lan_peer);
+    assert!(state.pending_lan_ips.read().contains(&"192.168.1.125".to_string()));
 
     mcp.stop();
     proxy.stop();

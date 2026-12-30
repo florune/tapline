@@ -502,21 +502,27 @@ impl TaplineApp {
             let mut tick: u64 = 0;
             let mut last_ver = bg_backend.proxy_state.store.version();
             let mut last_bp_count = bg_backend.proxy_state.breakpoints.list_pending().len();
-            let mut last_pending_lan = bg_backend.proxy_state.pending_lan_ips.read().len();
+            let mut last_lan_sig = (
+                bg_backend.proxy_state.pending_lan_ips.read().len(),
+                bg_backend.proxy_state.approved_lan_ips.read().len(),
+            );
             loop {
                 ticker.tick().await;
                 tick = tick.wrapping_add(1);
                 let cur_ver = bg_backend.proxy_state.store.version();
                 let cur_bp_count = bg_backend.proxy_state.breakpoints.list_pending().len();
-                let cur_pending_lan = bg_backend.proxy_state.pending_lan_ips.read().len();
+                let cur_lan_sig = (
+                    bg_backend.proxy_state.pending_lan_ips.read().len(),
+                    bg_backend.proxy_state.approved_lan_ips.read().len(),
+                );
                 let should_wake = cur_ver != last_ver
                     || cur_bp_count != last_bp_count
-                    || cur_pending_lan != last_pending_lan
+                    || cur_lan_sig != last_lan_sig
                     || tick % 6 == 0;
                 if should_wake {
                     last_ver = cur_ver;
                     last_bp_count = cur_bp_count;
-                    last_pending_lan = cur_pending_lan;
+                    last_lan_sig = cur_lan_sig;
                     if wake_tx.send(tick).is_err() {
                         break;
                     }
@@ -524,6 +530,10 @@ impl TaplineApp {
             }
         });
 
+        let mut ui_last_lan_sig = (
+            backend.proxy_state.pending_lan_ips.read().len(),
+            backend.proxy_state.approved_lan_ips.read().len(),
+        );
         cx.spawn_in(window, async move |weak, cx| {
             while let Some(tick) = wake_rx.recv().await {
                 let alive = weak.update_in(cx, |this, window, cx| {
@@ -531,7 +541,16 @@ impl TaplineApp {
                     let bps = this.backend.proxy_state.breakpoints.list_pending();
                     let bp_changed = bps.len() != this.cached_breakpoints.len()
                         || bps.first().map(|b| b.id) != this.cached_breakpoints.first().map(|b| b.id);
+                    let cur_lan_sig = (
+                        this.backend.proxy_state.pending_lan_ips.read().len(),
+                        this.backend.proxy_state.approved_lan_ips.read().len(),
+                    );
                     let mut dirty = false;
+
+                    if cur_lan_sig != ui_last_lan_sig {
+                        ui_last_lan_sig = cur_lan_sig;
+                        dirty = true;
+                    }
 
                     if store_ver != this.last_store_version {
                         this.last_store_version = store_ver;

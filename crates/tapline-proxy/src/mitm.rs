@@ -1,8 +1,10 @@
 use std::collections::HashSet;
 use std::fs;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context as TaskContext, Poll};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -19,6 +21,7 @@ use tapline_core::body::{decode_body, detect_body_kind};
 use tapline_core::rules::{apply_rewrite_to_body, apply_rewrite_to_headers, wildcard_match};
 use tapline_core::*;
 use tapline_win::{DetectedUpstream, resolve_tcp_client_process};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
 use tokio_rustls::TlsAcceptor;
@@ -103,6 +106,26 @@ impl ProxyRuntimeState {
         list
     }
 
+    /// Records a LAN device that accessed the built-in cert portal (`/cert`, `tapline.cert`)
+    /// so it immediately appears in the desktop LAN device list even before proxied traffic arrives.
+    pub fn note_lan_device_seen(&self, peer_addr: SocketAddr) {
+        if peer_addr.ip().is_loopback() {
+            return;
+        }
+        let ip_str = peer_addr.ip().to_string();
+        if self.approved_lan_ips.read().contains(&ip_str) {
+            return;
+        }
+        if self.is_lan_auto_approve() {
+            self.approved_lan_ips.write().insert(ip_str);
+            return;
+        }
+        let mut pending = self.pending_lan_ips.write();
+        if !pending.contains(&ip_str) {
+            pending.push(ip_str);
+        }
+    }
+
     pub fn check_or_enqueue_lan_client(&self, peer_addr: SocketAddr) -> bool {
         if peer_addr.ip().is_loopback() {
             return true;
@@ -126,11 +149,18 @@ impl ProxyRuntimeState {
 pub struct ProxyServerHandle {
     pub listen_addr: SocketAddr,
     shutdown_tx: watch::Sender<bool>,
+    stopped_rx: watch::Receiver<bool>,
 }
 
 impl ProxyServerHandle {
     pub fn stop(&self) {
         let _ = self.shutdown_tx.send(true);
+    }
+
+    pub async fn stop_and_wait(&self) {
+        let _ = self.shutdown_tx.send(true);
+        let mut rx = self.stopped_rx.clone();
+        let _ = tokio::time::timeout(Duration::from_millis(800), rx.wait_for(|v| *v)).await;
     }
 }
 
@@ -144,6 +174,7 @@ impl ProxyController {
         let listener = TcpListener::bind(bind_addr).await?;
         let listen_addr = listener.local_addr()?;
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+        let (stopped_tx, stopped_rx) = watch::channel(false);
 
         tokio::spawn(async move {
             loop {
@@ -171,11 +202,14 @@ impl ProxyController {
                     }
                 }
             }
+            drop(listener);
+            let _ = stopped_tx.send(true);
         });
 
         Ok(ProxyServerHandle {
             listen_addr,
             shutdown_tx,
+            stopped_rx,
         })
     }
 }
@@ -194,7 +228,15 @@ async fn handle_client_connection(
         return Ok(());
     }
 
-    let process = resolve_tcp_client_process(peer_addr.ip(), peer_addr.port());
+    let process = if peer_addr.ip().is_loopback() {
+        resolve_tcp_client_process(peer_addr.ip(), peer_addr.port())
+    } else {
+        Some(ProcessInfo {
+            pid: 0,
+            name: format!("LAN {}", peer_addr.ip()),
+            path: None,
+        })
+    };
     state.store.inc_connections();
     let _guard = ConnectionGuard(state.store.clone());
 
@@ -251,20 +293,73 @@ async fn handle_connect(
     tokio::spawn(async move {
         match hyper::upgrade::on(req).await {
             Ok(upgraded) => {
-                let client_io = TokioIo::new(upgraded);
+                let mut client_io = TokioIo::new(upgraded);
                 if !ssl_decrypt || bypass_ssl {
-                    run_tunnel(state_clone, client_io, host_clone, port, peer_addr, proc_clone)
-                        .await;
-                } else {
-                    run_mitm_tls(
+                    run_tunnel(
                         state_clone,
                         client_io,
                         host_clone,
                         port,
                         peer_addr,
                         proc_clone,
+                        "SSL Bypass",
+                        "TLS Passthrough Tunnel",
                     )
                     .await;
+                } else {
+                    // Sniff the first few bytes of the CONNECT tunnel before invoking TLS MITM.
+                    // Non-TLS protocols tunneled over port 443 (e.g., Telegram MTProto, SSH,
+                    // custom TCP/game protocols) are transparently passed through instead of
+                    // failing with InvalidContentType.
+                    let mut peek = [0u8; 3];
+                    let mut filled = 0usize;
+                    let sniff_res = tokio::time::timeout(Duration::from_secs(10), async {
+                        while filled < 3 {
+                            match client_io.read(&mut peek[filled..]).await {
+                                Ok(0) => break,
+                                Ok(n) => {
+                                    filled += n;
+                                    // Fast-exit if the very first byte already cannot be TLS
+                                    if filled >= 1 && peek[0] != 0x16 && (peek[0] & 0x80) == 0 {
+                                        break;
+                                    }
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                        filled
+                    })
+                    .await;
+
+                    let n = sniff_res.unwrap_or(0);
+                    if n == 0 {
+                        // Client opened a speculative CONNECT and closed without sending data.
+                        return;
+                    }
+                    let prefixed = PrefixedStream::new(peek[..n].to_vec(), client_io);
+                    if is_tls_client_hello(&peek[..n]) {
+                        run_mitm_tls(
+                            state_clone,
+                            prefixed,
+                            host_clone,
+                            port,
+                            peer_addr,
+                            proc_clone,
+                        )
+                        .await;
+                    } else {
+                        run_tunnel(
+                            state_clone,
+                            prefixed,
+                            host_clone,
+                            port,
+                            peer_addr,
+                            proc_clone,
+                            "Non-TLS Passthrough",
+                            "Auto TCP Tunnel (Non-TLS)",
+                        )
+                        .await;
+                    }
                 }
             }
             Err(e) => {
@@ -279,6 +374,78 @@ async fn handle_connect(
         .unwrap())
 }
 
+/// Checks whether the leading bytes inside a CONNECT tunnel look like a TLS ClientHello
+/// (TLS 1.0–1.3 Handshake record `0x16 0x03 0x00..=0x04`, or legacy SSLv2 ClientHello).
+fn is_tls_client_hello(buf: &[u8]) -> bool {
+    if buf.len() >= 3 && buf[0] == 0x16 && buf[1] == 0x03 && buf[2] <= 0x04 {
+        return true;
+    }
+    if buf.len() >= 3 && (buf[0] & 0x80) != 0 && buf[2] == 0x01 {
+        return true;
+    }
+    false
+}
+
+/// Wraps an `AsyncRead + AsyncWrite` stream with an already-read prefix buffer so
+/// sniffed bytes are transparently replayed to the downstream consumer (TLS or raw tunnel).
+struct PrefixedStream<I> {
+    prefix: Vec<u8>,
+    pos: usize,
+    inner: I,
+}
+
+impl<I> PrefixedStream<I> {
+    fn new(prefix: Vec<u8>, inner: I) -> Self {
+        Self {
+            prefix,
+            pos: 0,
+            inner,
+        }
+    }
+}
+
+impl<I: AsyncRead + Unpin> AsyncRead for PrefixedStream<I> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if self.pos < self.prefix.len() {
+            let remaining = &self.prefix[self.pos..];
+            let to_copy = remaining.len().min(buf.remaining());
+            buf.put_slice(&remaining[..to_copy]);
+            self.pos += to_copy;
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<I: AsyncWrite + Unpin> AsyncWrite for PrefixedStream<I> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn run_tunnel<I>(
     state: Arc<ProxyRuntimeState>,
     mut client_io: I,
@@ -286,6 +453,8 @@ async fn run_tunnel<I>(
     port: u16,
     peer_addr: SocketAddr,
     process: Option<ProcessInfo>,
+    hit_kind: &str,
+    hit_name: &str,
 ) where
     I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
@@ -325,8 +494,8 @@ async fn run_tunnel<I>(
             sse_events: vec![],
             ws_frames: vec![],
             rule_hits: vec![RuleHit {
-                kind: "SSL Bypass".into(),
-                rule_name: "TLS Passthrough Tunnel".into(),
+                kind: hit_kind.into(),
+                rule_name: hit_name.into(),
             }],
             starred: false,
             note: String::new(),
@@ -519,6 +688,7 @@ async fn handle_http_request(
 ) -> Result<Response<ProxyBoxBody>, hyper::Error> {
     // 0. Built-in Mobile Certificate Download Portal (http://tapline.cert or direct http://<IP>:<port>/cert)
     if is_portal_request(&req, default_authority.as_deref()) {
+        state.note_lan_device_seen(peer_addr);
         return Ok(serve_portal_request(&state, &req, peer_addr));
     }
 

@@ -173,7 +173,7 @@ impl BackendState {
             let _ = self.sys_proxy.lock().disable();
         }
         if let Some(old) = self.proxy_handle.lock().take() {
-            old.stop();
+            self.rt.block_on(async move { old.stop_and_wait().await });
         }
         let bind_ip = if allow_lan { [0, 0, 0, 0] } else { [127, 0, 0, 1] };
         let addr: SocketAddr = (bind_ip, new_port).into();

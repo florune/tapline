@@ -956,11 +956,19 @@ fn render_android_steps(lang: Language, ip: &str, port: u16, p: Palette) -> impl
                 .bg(p.warning_soft)
                 .border_1()
                 .border_color(p.warning.opacity(0.35))
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
                 .text_size(FS_11)
                 .text_color(p.warning)
                 .child(tr(
                     lang,
-                    "Android 7+ 系统限制说明：手机浏览器和自研 Debug 包（配置了 network_security_config）可直接解密 HTTPS；部分第三方正式版 App 默认仅信任系统根证书，未 Root 设备会被跳过或报证书拒收。",
+                    "排查提示（常见坑）：手机上若开着 Clash / v2rayNG / 小火箭等 VPN 代理软件，请先关闭手机端 VPN（VPN 会接管流量导致 Wi-Fi 手动代理不生效；关闭后手机会自动复用电脑端的上游代理访问外网）。",
+                    "Troubleshooting: Turn OFF any VPN / proxy app on your phone (it overrides Wi-Fi manual proxy; Tapline will chain through your PC's upstream proxy automatically).",
+                ))
+                .child(tr(
+                    lang,
+                    "Android 7+ 说明：手机浏览器和自研 Debug 包可直接解密 HTTPS；部分第三方正式版 App 默认仅信任系统根证书，未 Root 设备可能报证书拒收。",
                     "Android 7+ Note: Mobile browsers and debug apps trust user CAs directly; most third-party release apps ignore user CAs unless rooted.",
                 )),
         )
