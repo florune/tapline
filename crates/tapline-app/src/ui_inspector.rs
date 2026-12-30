@@ -692,6 +692,7 @@ impl TaplineApp {
                                 .bg(p.danger_soft)
                                 .border_1()
                                 .border_color(p.danger.opacity(0.45))
+                                .overflow_hidden()
                                 .flex()
                                 .flex_col()
                                 .gap(px(6.0))
@@ -704,7 +705,7 @@ impl TaplineApp {
                                         .font_weight(WEIGHT_SEMIBOLD)
                                         .text_color(p.danger)
                                         .child(lucide("triangle-alert").xsmall())
-                                        .child(title),
+                                        .child(div().flex_1().min_w_0().child(title)),
                                 )
                                 .child(
                                     div()
@@ -724,12 +725,18 @@ impl TaplineApp {
                                     card.child(
                                         div()
                                             .pt(px(4.0))
+                                            .w_full()
+                                            .min_w_0()
                                             .flex()
+                                            .flex_wrap()
                                             .items_center()
                                             .gap(px(8.0))
                                             .child(
                                                 div()
                                                     .id("fail-add-bypass")
+                                                    .max_w_full()
+                                                    .min_w_0()
+                                                    .overflow_hidden()
                                                     .px(px(10.0))
                                                     .py(px(5.0))
                                                     .rounded(R_4)
@@ -744,11 +751,13 @@ impl TaplineApp {
                                                             this.add_host_to_ssl_bypass(&hb, cx);
                                                         },
                                                     ))
-                                                    .child(format!(
-                                                        "{} {}",
-                                                        tr(lang, "加入 SSL 透传:", "Bypass SSL:"),
-                                                        rec.request.host
-                                                    )),
+                                                    .child(
+                                                        div().truncate().child(format!(
+                                                            "{} {}",
+                                                            tr(lang, "加入 SSL 透传:", "Bypass SSL:"),
+                                                            rec.request.host
+                                                        )),
+                                                    ),
                                             ),
                                     )
                                 })
@@ -758,12 +767,18 @@ impl TaplineApp {
                                     card.child(
                                         div()
                                             .pt(px(4.0))
+                                            .w_full()
+                                            .min_w_0()
                                             .flex()
+                                            .flex_wrap()
                                             .items_center()
                                             .gap(px(8.0))
                                             .child(
                                                 div()
                                                     .id("fail-allow-insecure")
+                                                    .max_w_full()
+                                                    .min_w_0()
+                                                    .overflow_hidden()
                                                     .px(px(10.0))
                                                     .py(px(5.0))
                                                     .rounded(R_4)
@@ -778,19 +793,22 @@ impl TaplineApp {
                                                             this.add_host_to_insecure_dev(&hi, cx);
                                                         },
                                                     ))
-                                                    .child(format!(
-                                                        "{} {}",
-                                                        tr(
-                                                            lang,
-                                                            "信任开发自签证书:",
-                                                            "Trust Dev Self-Signed:"
-                                                        ),
-                                                        rec.request.host
-                                                    )),
+                                                    .child(
+                                                        div().truncate().child(format!(
+                                                            "{} {}",
+                                                            tr(
+                                                                lang,
+                                                                "信任开发自签证书:",
+                                                                "Trust Dev Self-Signed:"
+                                                            ),
+                                                            rec.request.host
+                                                        )),
+                                                    ),
                                             )
                                             .child(
                                                 div()
                                                     .id("fail-add-bypass-upstream")
+                                                    .flex_shrink_0()
                                                     .px(px(10.0))
                                                     .py(px(5.0))
                                                     .rounded(R_4)
