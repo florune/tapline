@@ -11,9 +11,10 @@ use tapline_proxy::{
     ReplayRequest, replay_once,
 };
 use tapline_win::{
-    SystemProxyManager, WatchdogGuard, find_port_owner, install_root_cert,
-    install_root_cert_elevated, is_low_integrity_process, is_root_cert_installed,
-    launch_proxy_terminal, local_lan_ips, open_cert_file, uninstall_root_cert,
+    LanInterface, SystemProxyManager, WatchdogGuard, allow_windows_firewall_port, find_port_owner,
+    install_root_cert, install_root_cert_elevated, is_low_integrity_process,
+    is_root_cert_installed, launch_proxy_terminal, list_lan_interfaces, local_lan_ips,
+    open_cert_file, remove_windows_firewall_port, uninstall_root_cert,
 };
 
 pub struct BackendState {
@@ -28,6 +29,7 @@ pub struct BackendState {
     pub cert_installed: Mutex<bool>,
     pub low_integrity: bool,
     pub lan_ips: Vec<String>,
+    pub lan_interfaces: Mutex<Vec<LanInterface>>,
     pub throughput_kbps: Mutex<VecDeque<f32>>,
     pub last_io_bytes: Mutex<u64>,
 }
@@ -126,6 +128,7 @@ impl BackendState {
             cert_installed: Mutex::new(cert_installed),
             low_integrity: is_low_integrity_process(),
             lan_ips: local_lan_ips(),
+            lan_interfaces: Mutex::new(list_lan_interfaces()),
             throughput_kbps: Mutex::new(history),
             last_io_bytes: Mutex::new(0),
         }))
@@ -249,6 +252,20 @@ impl BackendState {
     pub fn launch_terminal(&self) -> Result<()> {
         let url = format!("http://127.0.0.1:{}", self.current_port());
         launch_proxy_terminal(&url, self.proxy_state.ca.cert_pem_path())
+    }
+
+    pub fn refresh_lan_interfaces(&self) -> Vec<LanInterface> {
+        let list = list_lan_interfaces();
+        *self.lan_interfaces.lock() = list.clone();
+        list
+    }
+
+    pub fn allow_firewall_for_current_port(&self) -> Result<()> {
+        allow_windows_firewall_port(self.current_port())
+    }
+
+    pub fn remove_firewall_for_current_port(&self) -> Result<()> {
+        remove_windows_firewall_port(self.current_port())
     }
 
     pub fn replay_async(&self, req: ReplayRequest) {

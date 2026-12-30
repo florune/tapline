@@ -119,6 +119,7 @@ pub enum CodeExportLang {
 pub enum MainPage {
     Traffic,
     Rules,
+    Mobile,
     Search,
     Codec,
     Settings,
@@ -225,6 +226,10 @@ pub struct TaplineApp {
     pub settings_ring_limit: Entity<InputState>,
     pub settings_mcp_port: Entity<InputState>,
     pub settings_editor_input: Entity<InputState>,
+
+    // Mobile capture state
+    pub mobile_iface_idx: usize,
+    pub mobile_os_tab: usize,
 
     // Toast notification
     pub toast: Option<(String, bool, Instant)>,
@@ -401,6 +406,7 @@ impl TaplineApp {
 
         let initial_page = match std::env::var("TAPLINE_START_PAGE").ok().as_deref() {
             Some("rules") => MainPage::Rules,
+            Some("mobile") => MainPage::Mobile,
             Some("search") => MainPage::Search,
             Some("codec") => MainPage::Codec,
             Some("settings") => MainPage::Settings,
@@ -480,6 +486,8 @@ impl TaplineApp {
             settings_ring_limit,
             settings_mcp_port,
             settings_editor_input,
+            mobile_iface_idx: 0,
+            mobile_os_tab: 0,
             toast: None,
         };
         app.refresh_all_snapshots(cx);
@@ -494,17 +502,21 @@ impl TaplineApp {
             let mut tick: u64 = 0;
             let mut last_ver = bg_backend.proxy_state.store.version();
             let mut last_bp_count = bg_backend.proxy_state.breakpoints.list_pending().len();
+            let mut last_pending_lan = bg_backend.proxy_state.pending_lan_ips.read().len();
             loop {
                 ticker.tick().await;
                 tick = tick.wrapping_add(1);
                 let cur_ver = bg_backend.proxy_state.store.version();
                 let cur_bp_count = bg_backend.proxy_state.breakpoints.list_pending().len();
+                let cur_pending_lan = bg_backend.proxy_state.pending_lan_ips.read().len();
                 let should_wake = cur_ver != last_ver
                     || cur_bp_count != last_bp_count
+                    || cur_pending_lan != last_pending_lan
                     || tick % 6 == 0;
                 if should_wake {
                     last_ver = cur_ver;
                     last_bp_count = cur_bp_count;
+                    last_pending_lan = cur_pending_lan;
                     if wake_tx.send(tick).is_err() {
                         break;
                     }
@@ -1321,6 +1333,7 @@ impl Render for TaplineApp {
                 }
             }
             MainPage::Rules => self.render_rules_page(p, window, cx).into_any_element(),
+            MainPage::Mobile => self.render_mobile_page(p, cx).into_any_element(),
             MainPage::Search => self.render_search_page(p, cx).into_any_element(),
             MainPage::Codec => self.render_codec_page(p, cx).into_any_element(),
             MainPage::Settings => self.render_settings_page(p, cx).into_any_element(),

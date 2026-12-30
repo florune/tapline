@@ -12,6 +12,7 @@ Designed as a lightweight, zero-Electron, zero-JVM alternative to Charles, Proxy
   - **DPAPI-Protected Per-Machine Root CA**: Generates a unique ECDSA P-256 Root CA per machine, encrypts the private key with Windows DPAPI, and installs into `CurrentUser\ROOT` without UAC.
   - **Process Attribution**: Resolves client PID & process name via `GetExtendedTcpTable`, grouping traffic by application (`Apps` view) and detecting port conflicts with owning process name.
   - **Proxy Terminal Launcher**: Opens a Windows Terminal / PowerShell session pre-configured with `HTTP_PROXY`, `HTTPS_PROXY`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, and `GIT_SSL_CAINFO`.
+  - **Mobile Capture (iOS / Android QR & Cert Portal)**: Dedicated Mobile Capture view with real physical LAN adapter selection (filtering Clash/Mihomo TUN `198.18.*` and virtual NICs), GPU-rendered QR code, built-in cert portal (`http://tapline.cert` & direct `http://<LAN-IP>:<port>/cert`), one-click reversible Windows Firewall rule, LAN device approval/revoke queue, and step-by-step iOS/Android guides.
 
 - **Modern Protocol & AI-Era Debugging**
   - **HTTP/1.1 & HTTP/2 MITM** with automatic `Alt-Svc` header stripping (guides browsers to fall back from HTTP/3 QUIC so requests are never silently missed).

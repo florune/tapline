@@ -269,6 +269,7 @@ impl TaplineApp {
                     } else {
                         let page_title = match self.page {
                             MainPage::Rules => tr(lang, "规则与拦截中心", "Rules & Interception"),
+                            MainPage::Mobile => tr(lang, "手机扫码抓包", "Mobile Capture"),
                             MainPage::Search => tr(lang, "全局搜包", "Global Search"),
                             MainPage::Codec => tr(lang, "编解码与 JWT 工具", "Codec & JWT"),
                             MainPage::Settings => tr(lang, "设置", "Settings"),
@@ -424,6 +425,8 @@ impl TaplineApp {
             .rules
             .active_rule_count();
         let cert_ok = *self.backend.cert_installed.lock();
+        let pending_lan_count = self.backend.proxy_state.pending_lan_ips.read().len();
+        let allow_lan = self.backend.proxy_state.config.read().allow_lan;
 
         div()
             .w(px(58.0))
@@ -466,6 +469,21 @@ impl TaplineApp {
                         p,
                         cx.listener(|this, _, _, cx| {
                             this.page = MainPage::Rules;
+                            this.drawer = ActiveDrawer::None;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(rail_btn(
+                        "rail-mobile",
+                        "smartphone",
+                        tr(lang, "手机", "Mobile"),
+                        self.page == MainPage::Mobile,
+                        (pending_lan_count > 0).then_some(pending_lan_count),
+                        allow_lan && pending_lan_count == 0,
+                        p,
+                        cx.listener(|this, _, _, cx| {
+                            this.backend.refresh_lan_interfaces();
+                            this.page = MainPage::Mobile;
                             this.drawer = ActiveDrawer::None;
                             cx.notify();
                         }),

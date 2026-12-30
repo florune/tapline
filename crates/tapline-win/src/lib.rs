@@ -15,5 +15,8 @@ pub use proxy::{
     DetectedUpstream, ProxySnapshot, SystemProxyManager, detect_existing_upstream,
     restore_system_proxy_from_file,
 };
-pub use terminal::{EnvSnippets, env_setup_snippets, launch_proxy_terminal, local_lan_ips};
+pub use terminal::{
+    EnvSnippets, LanInterface, allow_windows_firewall_port, env_setup_snippets,
+    launch_proxy_terminal, list_lan_interfaces, local_lan_ips, remove_windows_firewall_port,
+};
 pub use watchdog::{WatchdogGuard, run_watchdog_main};

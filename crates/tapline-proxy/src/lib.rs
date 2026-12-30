@@ -2,6 +2,7 @@ pub mod breakpoint;
 pub mod ca;
 pub mod mcp;
 pub mod mitm;
+pub mod portal;
 pub mod replay;
 pub mod upstream;
 pub mod ws;

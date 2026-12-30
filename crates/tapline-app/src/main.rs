@@ -8,6 +8,7 @@ mod theme;
 mod ui_chrome;
 mod ui_drawers;
 mod ui_inspector;
+mod ui_mobile;
 mod ui_sidebar;
 mod ui_status;
 mod ui_table;

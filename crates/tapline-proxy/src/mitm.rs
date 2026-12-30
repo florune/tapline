@@ -26,6 +26,9 @@ use tracing::{debug, warn};
 
 use crate::breakpoint::{BreakpointBroker, BreakpointDecision};
 use crate::ca::CertAuthority;
+use crate::portal::{
+    is_portal_request, render_lan_approval_pending_response, serve_portal_request,
+};
 use crate::upstream::{RustlsUpstreamConnector, UpstreamConnector, resolve_upstream_for_host};
 use crate::ws::relay_websocket_with_tap;
 
@@ -41,6 +44,7 @@ pub struct ProxyRuntimeState {
     pub breakpoints: Arc<BreakpointBroker>,
     pub approved_lan_ips: RwLock<HashSet<String>>,
     pub pending_lan_ips: RwLock<Vec<String>>,
+    pub lan_auto_approve: AtomicBool,
 }
 
 impl ProxyRuntimeState {
@@ -60,6 +64,7 @@ impl ProxyRuntimeState {
             breakpoints: Arc::new(BreakpointBroker::new()),
             approved_lan_ips: RwLock::new(HashSet::new()),
             pending_lan_ips: RwLock::new(Vec::new()),
+            lan_auto_approve: AtomicBool::new(false),
         }))
     }
 
@@ -71,9 +76,50 @@ impl ProxyRuntimeState {
         self.recording.store(on, Ordering::Relaxed);
     }
 
+    pub fn is_lan_auto_approve(&self) -> bool {
+        self.lan_auto_approve.load(Ordering::Relaxed)
+    }
+
+    pub fn set_lan_auto_approve(&self, on: bool) {
+        self.lan_auto_approve.store(on, Ordering::Relaxed);
+    }
+
     pub fn approve_lan_ip(&self, ip: &str) {
         self.approved_lan_ips.write().insert(ip.to_string());
         self.pending_lan_ips.write().retain(|x| x != ip);
+    }
+
+    pub fn revoke_lan_ip(&self, ip: &str) {
+        self.approved_lan_ips.write().remove(ip);
+    }
+
+    pub fn reject_pending_lan_ip(&self, ip: &str) {
+        self.pending_lan_ips.write().retain(|x| x != ip);
+    }
+
+    pub fn approved_lan_ips_list(&self) -> Vec<String> {
+        let mut list: Vec<String> = self.approved_lan_ips.read().iter().cloned().collect();
+        list.sort();
+        list
+    }
+
+    pub fn check_or_enqueue_lan_client(&self, peer_addr: SocketAddr) -> bool {
+        if peer_addr.ip().is_loopback() {
+            return true;
+        }
+        let ip_str = peer_addr.ip().to_string();
+        if self.approved_lan_ips.read().contains(&ip_str) {
+            return true;
+        }
+        if self.is_lan_auto_approve() {
+            self.approved_lan_ips.write().insert(ip_str);
+            return true;
+        }
+        let mut pending = self.pending_lan_ips.write();
+        if !pending.contains(&ip_str) {
+            pending.push(ip_str);
+        }
+        false
     }
 }
 
@@ -141,20 +187,11 @@ async fn handle_client_connection(
 ) -> Result<()> {
     let _ = stream.set_nodelay(true);
 
-    // LAN security gate: non-loopback clients require explicit LAN mode + user approval.
-    if !peer_addr.ip().is_loopback() {
-        let allow_lan = state.config.read().allow_lan;
-        if !allow_lan {
-            return Ok(());
-        }
-        let ip_str = peer_addr.ip().to_string();
-        if !state.approved_lan_ips.read().contains(&ip_str) {
-            let mut pending = state.pending_lan_ips.write();
-            if !pending.contains(&ip_str) {
-                pending.push(ip_str);
-            }
-            return Ok(());
-        }
+    // LAN security gate: non-loopback clients require explicit LAN mode.
+    // Individual device approval is enforced per-request so mobile devices can
+    // always reach the built-in cert download portal (`http://<IP>:<port>/cert`).
+    if !peer_addr.ip().is_loopback() && !state.config.read().allow_lan {
+        return Ok(());
     }
 
     let process = resolve_tcp_client_process(peer_addr.ip(), peer_addr.port());
@@ -190,6 +227,15 @@ async fn handle_connect(
     peer_addr: SocketAddr,
     process: Option<ProcessInfo>,
 ) -> Result<Response<ProxyBoxBody>, hyper::Error> {
+    if !state.check_or_enqueue_lan_client(peer_addr) {
+        return Ok(Response::builder()
+            .status(StatusCode::FORBIDDEN)
+            .body(full_box(Bytes::from_static(
+                b"Tapline: approve this LAN device on desktop first",
+            )))
+            .unwrap());
+    }
+
     let authority = req.uri().authority().map(|a| a.to_string()).unwrap_or_default();
     let (host, port) = split_host_port(&authority, 443);
 
@@ -471,6 +517,17 @@ async fn handle_http_request(
     peer_addr: SocketAddr,
     process: Option<ProcessInfo>,
 ) -> Result<Response<ProxyBoxBody>, hyper::Error> {
+    // 0. Built-in Mobile Certificate Download Portal (http://tapline.cert or direct http://<IP>:<port>/cert)
+    if is_portal_request(&req, default_authority.as_deref()) {
+        return Ok(serve_portal_request(&state, &req, peer_addr));
+    }
+
+    // 0.5. LAN device approval gate for actual proxied requests
+    if !state.check_or_enqueue_lan_client(peer_addr) {
+        let ip_str = peer_addr.ip().to_string();
+        return Ok(render_lan_approval_pending_response(&ip_str));
+    }
+
     let started = Instant::now();
     let method_str = req.method().as_str().to_string();
     let http_version = version_label(req.version());

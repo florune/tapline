@@ -427,6 +427,27 @@ async fn end_to_end_proxy_alt_svc_rewrite_sse_breakpoint_and_mcp() {
     .await;
     assert_eq!(blocked_write["result"]["isError"], json!(true));
 
+    // 11. Built-in Mobile Certificate Download Portal (direct /cert + http://tapline.cert)
+    let portal_html = send_via_http_proxy(
+        proxy.listen_addr,
+        &format!(
+            "GET /cert HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+            proxy.listen_addr
+        ),
+    )
+    .await;
+    assert!(portal_html.starts_with("HTTP/1.1 200"));
+    assert!(portal_html.contains("/tapline-ca.cer"));
+    assert!(portal_html.contains("/tapline-ca.crt"));
+
+    let crt_resp = send_via_http_proxy(
+        proxy.listen_addr,
+        "GET http://tapline.cert/tapline-ca.crt HTTP/1.1\r\nHost: tapline.cert\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(crt_resp.starts_with("HTTP/1.1 200"));
+    assert!(crt_resp.contains("BEGIN CERTIFICATE"));
+
     mcp.stop();
     proxy.stop();
     let _ = std::fs::remove_dir_all(&temp_dir);
