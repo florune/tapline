@@ -1,0 +1,10 @@
+/target
+tapline-data/
+*.dpapi
+*.pem
+*.cer
+*.key
+*.har
+*.log
+.DS_Store
+Thumbs.db

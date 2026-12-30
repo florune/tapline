@@ -1,0 +1,17 @@
+[package]
+name = "tapline-win"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tapline-core.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+parking_lot.workspace = true
+tracing.workspace = true
+base64.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

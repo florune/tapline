@@ -1,0 +1,32 @@
+[package]
+name = "tapline-proxy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tapline-core.workspace = true
+tapline-win.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+bytes.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+parking_lot.workspace = true
+url.workspace = true
+base64.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+futures-core = "0.3"
+hyper.workspace = true
+hyper-util.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+rustls.workspace = true
+rustls-pemfile.workspace = true
+webpki-roots.workspace = true
+rcgen.workspace = true
+time.workspace = true
+tracing.workspace = true

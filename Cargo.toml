@@ -1,0 +1,96 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/tapline-core",
+    "crates/tapline-win",
+    "crates/tapline-proxy",
+    "crates/tapline-app",
+]
+default-members = ["crates/tapline-app"]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+authors = ["Tapline Contributors"]
+description = "Fast, native Windows HTTP/HTTPS debugging proxy built with Rust and GPUI"
+
+[workspace.dependencies]
+tapline-core = { path = "crates/tapline-core" }
+tapline-win = { path = "crates/tapline-win" }
+tapline-proxy = { path = "crates/tapline-proxy" }
+
+anyhow = "1"
+thiserror = "2"
+bytes = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+parking_lot = "0.12"
+regex = "1"
+url = "2"
+urlencoding = "2"
+base64 = "0.22"
+similar = "2.7"
+flate2 = "1"
+brotli = "8"
+ruzstd = "0.8"
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["full"] }
+hyper-util = { version = "0.1", features = ["full"] }
+tokio = { version = "1", features = ["full"] }
+tokio-rustls = "0.26"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "2"
+webpki-roots = "0.26"
+rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring", "pem", "x509-parser"] }
+time = "0.3"
+sha2 = "0.10"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+gpui-kit = { version = "0.9.1", features = [
+    "tree-sitter",
+    "tree-sitter-html",
+    "tree-sitter-javascript",
+    "tree-sitter-css",
+    "tree-sitter-diff",
+    "tree-sitter-yaml",
+] }
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinInet",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = false
+codegen-units = 16
+strip = true
