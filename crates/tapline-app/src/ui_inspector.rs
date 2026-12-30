@@ -5,7 +5,8 @@ use gpui_kit::*;
 use tapline_core::body::{decode_body, format_bytes};
 use tapline_core::codec::{find_jwt_in_headers, format_hex_dump, to_curl, url_decode};
 use tapline_core::{
-    BodyKind, Language, Protocol, RowColor, TrafficRecord, WsDirection, assemble_llm_stream,
+    BodyKind, FailureKind, Language, Protocol, RowColor, TrafficRecord, WsDirection,
+    assemble_llm_stream,
 };
 
 use crate::app::{ActiveDrawer, BodyViewMode, InspectorSide, InspectorTab, MainPage, TaplineApp};
@@ -639,10 +640,50 @@ impl TaplineApp {
                                     )),
                             ),
                     )
-                    // 2. Failure Diagnostic Card
+                    // 2. Failure Diagnostic Card (contextual actions — no misleading buttons!)
                     .when_some(rec.failure.clone(), |el, fail| {
                         let host_bypass = rec.request.host.clone();
                         let host_insecure = rec.request.host.clone();
+                        let kind = fail.kind;
+                        let title = match kind {
+                            FailureKind::TlsClientRejected => tr(
+                                lang,
+                                "客户端拒绝了 Tapline 证书（未信任用户证书 / SSL Pinning）",
+                                "Client Rejected Tapline CA (Untrusted CA / SSL Pinning)",
+                            ),
+                            FailureKind::TlsUpstreamError => tr(
+                                lang,
+                                "目标服务器证书校验失败（可能为开发自签证书）",
+                                "Upstream TLS Handshake / Cert Error",
+                            ),
+                            FailureKind::DnsError => tr(lang, "域名 DNS 解析失败", "DNS Resolution Failed"),
+                            FailureKind::ConnectTimeout => {
+                                tr(lang, "连接目标服务器超时", "Connection Timeout")
+                            }
+                            FailureKind::UpstreamRefused => {
+                                tr(lang, "目标服务器拒绝连接", "Upstream Connection Refused")
+                            }
+                            FailureKind::ProxyError => {
+                                tr(lang, "上游代理连接失败", "Upstream Proxy Error")
+                            }
+                            FailureKind::Other => tr(lang, "网络连接错误", "Connection Error"),
+                        };
+                        let hint_text: String = match kind {
+                            FailureKind::TlsClientRejected => tr(
+                                lang,
+                                "该 App / 客户端拒绝信任 Tapline 根证书（常见于 Android 7+ 正式版 App 忽略用户证书、SSL Pinning 或内置独立证书库）。点击下方「加入 SSL 透传」可立即恢复该域名正常联网（放行后不再解密其 HTTPS 内容）。",
+                                "The client app rejected Tapline Root CA (common on Android 7+ release apps, SSL Pinning, or bundled cert stores). Click 'Bypass SSL' to restore connectivity without decrypting this host.",
+                            )
+                            .to_string(),
+                            FailureKind::TlsUpstreamError => tr(
+                                lang,
+                                "Tapline 连接目标服务器时校验其证书失败（常见于内网 / 本地测试服使用自签名证书）。点击「信任开发自签证书」后即可继续正常解密抓包。",
+                                "Upstream server certificate failed verification (common on internal/dev self-signed servers). Click 'Trust Dev Self-Signed Cert' to keep decrypting HTTPS.",
+                            )
+                            .to_string(),
+                            _ => fail.hint.clone(),
+                        };
+
                         el.child(
                             div()
                                 .m(px(10.0))
@@ -663,7 +704,7 @@ impl TaplineApp {
                                         .font_weight(WEIGHT_SEMIBOLD)
                                         .text_color(p.danger)
                                         .child(lucide("triangle-alert").xsmall())
-                                        .child(fail.kind.label()),
+                                        .child(title),
                                 )
                                 .child(
                                     div()
@@ -676,13 +717,15 @@ impl TaplineApp {
                                     div()
                                         .text_size(FS_12)
                                         .text_color(p.ink_2)
-                                        .child(fail.hint),
+                                        .child(hint_text),
                                 )
-                                .when(fail.kind.suggests_ssl_bypass(), |card| {
+                                .when(kind == FailureKind::TlsClientRejected, |card| {
+                                    let hb = host_bypass.clone();
                                     card.child(
                                         div()
                                             .pt(px(4.0))
                                             .flex()
+                                            .items_center()
                                             .gap(px(8.0))
                                             .child(
                                                 div()
@@ -692,15 +735,13 @@ impl TaplineApp {
                                                     .rounded(R_4)
                                                     .cursor_pointer()
                                                     .bg(p.danger)
+                                                    .hover(|s| s.opacity(0.9))
                                                     .text_color(rgb(0xffffff))
                                                     .text_size(FS_11)
                                                     .font_weight(WEIGHT_SEMIBOLD)
                                                     .on_click(cx.listener(
                                                         move |this, _, _, cx| {
-                                                            this.add_host_to_ssl_bypass(
-                                                                &host_bypass,
-                                                                cx,
-                                                            );
+                                                            this.add_host_to_ssl_bypass(&hb, cx);
                                                         },
                                                     ))
                                                     .child(format!(
@@ -708,7 +749,18 @@ impl TaplineApp {
                                                         tr(lang, "加入 SSL 透传:", "Bypass SSL:"),
                                                         rec.request.host
                                                     )),
-                                            )
+                                            ),
+                                    )
+                                })
+                                .when(kind == FailureKind::TlsUpstreamError, |card| {
+                                    let hb = host_bypass.clone();
+                                    let hi = host_insecure.clone();
+                                    card.child(
+                                        div()
+                                            .pt(px(4.0))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.0))
                                             .child(
                                                 div()
                                                     .id("fail-allow-insecure")
@@ -716,20 +768,45 @@ impl TaplineApp {
                                                     .py(px(5.0))
                                                     .rounded(R_4)
                                                     .cursor_pointer()
+                                                    .bg(p.accent)
+                                                    .hover(|s| s.opacity(0.9))
+                                                    .text_color(p.on_accent)
+                                                    .text_size(FS_11)
+                                                    .font_weight(WEIGHT_SEMIBOLD)
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            this.add_host_to_insecure_dev(&hi, cx);
+                                                        },
+                                                    ))
+                                                    .child(format!(
+                                                        "{} {}",
+                                                        tr(
+                                                            lang,
+                                                            "信任开发自签证书:",
+                                                            "Trust Dev Self-Signed:"
+                                                        ),
+                                                        rec.request.host
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("fail-add-bypass-upstream")
+                                                    .px(px(10.0))
+                                                    .py(px(5.0))
+                                                    .rounded(R_4)
+                                                    .cursor_pointer()
                                                     .bg(p.control)
                                                     .border_1()
                                                     .border_color(p.stroke_strong)
+                                                    .hover(|s| s.bg(p.control_hover))
                                                     .text_color(p.ink)
                                                     .text_size(FS_11)
                                                     .on_click(cx.listener(
                                                         move |this, _, _, cx| {
-                                                            this.add_host_to_insecure_dev(
-                                                                &host_insecure,
-                                                                cx,
-                                                            );
+                                                            this.add_host_to_ssl_bypass(&hb, cx);
                                                         },
                                                     ))
-                                                    .child(tr(lang, "信任开发自签证书", "Trust Dev Self-Signed Cert")),
+                                                    .child(tr(lang, "改为 SSL 透传", "Bypass SSL Instead")),
                                             ),
                                     )
                                 }),
