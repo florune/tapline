@@ -1,5 +1,6 @@
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, Textarea};
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tapline_core::body::format_bytes;
@@ -613,7 +614,8 @@ impl TaplineApp {
                     .child(
                         div()
                             .h(px(28.0))
-                            .px(px(10.0))
+                            .pl(px(10.0))
+                            .pr(px(22.0))
                             .bg(p.surface_raised)
                             .border_b_1()
                             .border_color(p.stroke)
@@ -635,7 +637,7 @@ impl TaplineApp {
                             .child(div().w(px(54.0)).text_right().child(tr(lang, "大小", "SIZE")))
                             .child(div().w(px(60.0)).text_right().child(tr(lang, "耗时", "TIME"))),
                     )
-                    // 4. Virtualized Traffic Rows
+                    // 4. Virtualized Traffic Rows + Always-Visible Draggable Scrollbar
                     .child(if count == 0 {
                         if self.cached_stats.total_in_session > 0 || self.has_active_filters() {
                             self.render_no_matches_state(p, cx).into_any_element()
@@ -646,32 +648,76 @@ impl TaplineApp {
                         let custom_col_for_list = custom_col.clone();
                         let selected_id = self.selected_id;
                         let compare_id = self.compare_id;
-                        uniform_list(
-                            "tapline-traffic-list",
-                            count,
-                            cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
-                                let l = this.lang();
-                                range
-                                    .map(|ix| {
-                                        let rec = &this.cached_records[ix];
-                                        render_traffic_row(
-                                            ix,
-                                            rec,
-                                            selected_id == Some(rec.id),
-                                            compare_id == Some(rec.id),
-                                            custom_col_for_list.as_deref(),
-                                            l,
-                                            p,
-                                            cx,
-                                        )
-                                    })
-                                    .collect()
-                            }),
-                        )
-                        .flex_1()
-                        .min_h_0()
-                        .track_scroll(&self.list_scroll)
-                        .into_any_element()
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, _| {
+                                if ev.delta.pixel_delta(px(20.0)).y > px(0.0) {
+                                    this.auto_scroll = false;
+                                }
+                            }))
+                            .child(
+                                uniform_list(
+                                    "tapline-traffic-list",
+                                    count,
+                                    cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                                        let l = this.lang();
+                                        range
+                                            .map(|ix| {
+                                                let rec = &this.cached_records[ix];
+                                                render_traffic_row(
+                                                    ix,
+                                                    rec,
+                                                    selected_id == Some(rec.id),
+                                                    compare_id == Some(rec.id),
+                                                    custom_col_for_list.as_deref(),
+                                                    l,
+                                                    p,
+                                                    cx,
+                                                )
+                                            })
+                                            .collect()
+                                    }),
+                                )
+                                .flex_1()
+                                .min_h_0()
+                                .track_scroll(&self.list_scroll),
+                            )
+                            .child(
+                                Scrollbar::vertical(&self.list_scroll)
+                                    .id("tapline-traffic-scrollbar")
+                                    .mode(ScrollbarMode::Always)
+                                    .styles(move |s| {
+                                        s.track(|t| {
+                                            t.bg(p.surface_raised.opacity(0.45))
+                                                .border_color(p.stroke.opacity(0.5))
+                                                .width(px(12.0))
+                                        })
+                                        .thumb(|th| {
+                                            th.bg(p.ink_3.opacity(0.6))
+                                                .width(px(6.0))
+                                                .radius(px(3.0))
+                                                .inset(px(3.0))
+                                                .min_length(px(36.0))
+                                        })
+                                        .thumb_hover(|th| {
+                                            th.bg(p.ink_2.opacity(0.85))
+                                                .width(px(8.0))
+                                                .radius(px(4.0))
+                                                .inset(px(2.0))
+                                        })
+                                        .thumb_active(|th| {
+                                            th.bg(p.accent)
+                                                .width(px(8.0))
+                                                .radius(px(4.0))
+                                                .inset(px(2.0))
+                                        })
+                                    }),
+                            )
+                            .into_any_element()
                     }),
             )
     }
@@ -1343,7 +1389,8 @@ fn render_traffic_row(
         .id(("trow", rec_id))
         .h(p.row_height)
         .w_full()
-        .px(px(10.0))
+        .pl(px(10.0))
+        .pr(px(22.0))
         .relative()
         .cursor_pointer()
         .bg(base_bg)
