@@ -840,6 +840,26 @@ impl TaplineApp {
         );
     }
 
+    pub fn remove_host_from_ssl_bypass(&mut self, host: &str, cx: &mut Context<Self>) {
+        let lang = self.lang();
+        {
+            let mut cfg = self.backend.proxy_state.config.write();
+            cfg.rules.ssl_bypass.retain(|r| {
+                !(r.host_pattern.eq_ignore_ascii_case(host)
+                    || tapline_core::rules::wildcard_match(&r.host_pattern, host))
+            });
+            let _ = cfg.save();
+        }
+        self.show_toast(
+            match lang {
+                Language::ZhCn => format!("已取消 {host} 的 SSL 透传"),
+                Language::EnUs => format!("Removed {host} from SSL Bypass"),
+            },
+            false,
+            cx,
+        );
+    }
+
     pub fn add_host_to_insecure_dev(&mut self, host: &str, cx: &mut Context<Self>) {
         let lang = self.lang();
         {
@@ -857,6 +877,24 @@ impl TaplineApp {
             match lang {
                 Language::ZhCn => format!("已信任开发自签证书域名：{host}"),
                 Language::EnUs => format!("Allowed self-signed upstream cert for {host}"),
+            },
+            false,
+            cx,
+        );
+    }
+
+    pub fn remove_host_from_insecure_dev(&mut self, host: &str, cx: &mut Context<Self>) {
+        let lang = self.lang();
+        {
+            let mut cfg = self.backend.proxy_state.config.write();
+            cfg.insecure_upstream_hosts
+                .retain(|h| !h.eq_ignore_ascii_case(host));
+            let _ = cfg.save();
+        }
+        self.show_toast(
+            match lang {
+                Language::ZhCn => format!("已取消自签证书信任：{host}"),
+                Language::EnUs => format!("Removed self-signed cert trust for {host}"),
             },
             false,
             cx,

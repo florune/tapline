@@ -665,14 +665,19 @@ impl TaplineApp {
                                     count,
                                     cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
                                         let l = this.lang();
+                                        let cfg_guard = this.backend.proxy_state.config.read();
+                                        let rules_snapshot = &cfg_guard.rules;
                                         range
                                             .map(|ix| {
                                                 let rec = &this.cached_records[ix];
+                                                let is_bypassed =
+                                                    rules_snapshot.should_bypass_ssl(&rec.request.host);
                                                 render_traffic_row(
                                                     ix,
                                                     rec,
                                                     selected_id == Some(rec.id),
                                                     compare_id == Some(rec.id),
+                                                    is_bypassed,
                                                     custom_col_for_list.as_deref(),
                                                     l,
                                                     p,
@@ -1317,6 +1322,7 @@ fn render_traffic_row(
     rec: &tapline_core::TrafficRecord,
     selected: bool,
     is_compare: bool,
+    is_bypassed: bool,
     custom_col: Option<&str>,
     lang: Language,
     p: Palette,
@@ -1527,24 +1533,42 @@ fn render_traffic_row(
                             el.child(lucide("sticky-note").xsmall().text_color(p.warning))
                         })
                         .when_some(bypass_host, |el, host_for_bypass| {
-                            el.child(
-                                div()
-                                    .id(("row-bypass", rec_id))
-                                    .flex_shrink_0()
-                                    .px(px(5.0))
-                                    .rounded(R_4)
-                                    .cursor_pointer()
-                                    .bg(p.danger)
-                                    .text_color(rgb(0xffffff))
-                                    .text_size(px(9.5))
-                                    .font_weight(WEIGHT_SEMIBOLD)
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.add_host_to_ssl_bypass(&host_for_bypass, cx);
-                                    }))
-                                    .child(tr(lang, "放行 SSL", "Bypass SSL")),
-                            )
+                            if is_bypassed {
+                                el.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px(px(5.0))
+                                        .rounded(R_4)
+                                        .bg(p.success_soft)
+                                        .border_1()
+                                        .border_color(p.success.opacity(0.4))
+                                        .text_color(p.success)
+                                        .text_size(px(9.5))
+                                        .font_weight(WEIGHT_SEMIBOLD)
+                                        .child(tr(lang, "✓ 已透传", "✓ Bypassed")),
+                                )
+                            } else {
+                                el.child(
+                                    div()
+                                        .id(("row-bypass", rec_id))
+                                        .flex_shrink_0()
+                                        .px(px(5.0))
+                                        .rounded(R_4)
+                                        .cursor_pointer()
+                                        .bg(p.danger)
+                                        .text_color(rgb(0xffffff))
+                                        .text_size(px(9.5))
+                                        .font_weight(WEIGHT_SEMIBOLD)
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.add_host_to_ssl_bypass(&host_for_bypass, cx);
+                                        }))
+                                        .child(tr(lang, "放行 SSL", "Bypass SSL")),
+                                )
+                            }
                         }),
                 )
         })

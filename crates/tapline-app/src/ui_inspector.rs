@@ -640,10 +640,19 @@ impl TaplineApp {
                                     )),
                             ),
                     )
-                    // 2. Failure Diagnostic Card (contextual actions — no misleading buttons!)
+                    // 2. Failure Diagnostic Card (contextual + live state feedback + 1-click undo)
                     .when_some(rec.failure.clone(), |el, fail| {
                         let host_bypass = rec.request.host.clone();
                         let host_insecure = rec.request.host.clone();
+                        let (is_bypassed, is_trusted_insecure) = {
+                            let cfg = self.backend.proxy_state.config.read();
+                            (
+                                cfg.rules.should_bypass_ssl(&rec.request.host),
+                                cfg.insecure_upstream_hosts
+                                    .iter()
+                                    .any(|h| h.eq_ignore_ascii_case(&rec.request.host)),
+                            )
+                        };
                         let kind = fail.kind;
                         let title = match kind {
                             FailureKind::TlsClientRejected => tr(
@@ -669,18 +678,47 @@ impl TaplineApp {
                             FailureKind::Other => tr(lang, "网络连接错误", "Connection Error"),
                         };
                         let hint_text: String = match kind {
-                            FailureKind::TlsClientRejected => tr(
-                                lang,
-                                "该 App / 客户端拒绝信任 Tapline 根证书（常见于 Android 7+ 正式版 App 忽略用户证书、SSL Pinning 或内置独立证书库）。点击下方「加入 SSL 透传」可立即恢复该域名正常联网（放行后不再解密其 HTTPS 内容）。",
-                                "The client app rejected Tapline Root CA (common on Android 7+ release apps, SSL Pinning, or bundled cert stores). Click 'Bypass SSL' to restore connectivity without decrypting this host.",
-                            )
-                            .to_string(),
-                            FailureKind::TlsUpstreamError => tr(
-                                lang,
-                                "Tapline 连接目标服务器时校验其证书失败（常见于内网 / 本地测试服使用自签名证书）。点击「信任开发自签证书」后即可继续正常解密抓包。",
-                                "Upstream server certificate failed verification (common on internal/dev self-signed servers). Click 'Trust Dev Self-Signed Cert' to keep decrypting HTTPS.",
-                            )
-                            .to_string(),
+                            FailureKind::TlsClientRejected => {
+                                if is_bypassed {
+                                    tr(
+                                        lang,
+                                        "该域名已在 SSL 透传名单中：本条为添加前的历史报错，后续新的连接将直接透传放行不再报错。",
+                                        "This host is now in SSL Bypass: this row is a previous failure; new connections will pass through cleanly.",
+                                    )
+                                    .to_string()
+                                } else {
+                                    tr(
+                                        lang,
+                                        "该 App / 客户端拒绝信任 Tapline 根证书（常见于 Android 7+ 正式版 App 忽略用户证书、SSL Pinning 或内置独立证书库）。点击下方「加入 SSL 透传」可立即恢复该域名正常联网（放行后不再解密其 HTTPS 内容）。",
+                                        "The client app rejected Tapline Root CA (common on Android 7+ release apps, SSL Pinning, or bundled cert stores). Click 'Bypass SSL' to restore connectivity without decrypting this host.",
+                                    )
+                                    .to_string()
+                                }
+                            }
+                            FailureKind::TlsUpstreamError => {
+                                if is_trusted_insecure {
+                                    tr(
+                                        lang,
+                                        "该域名已加入开发自签证书信任名单：后续新请求将跳过上游证书严格校验并正常解密。",
+                                        "Self-signed upstream cert is now trusted for this host; new requests will decrypt normally.",
+                                    )
+                                    .to_string()
+                                } else if is_bypassed {
+                                    tr(
+                                        lang,
+                                        "该域名已在 SSL 透传名单中：后续新连接将直接透传放行。",
+                                        "This host is in SSL Bypass; new connections will pass through directly.",
+                                    )
+                                    .to_string()
+                                } else {
+                                    tr(
+                                        lang,
+                                        "Tapline 连接目标服务器时校验其证书失败（常见于内网 / 本地测试服使用自签名证书）。点击「信任开发自签证书」后即可继续正常解密抓包。",
+                                        "Upstream server certificate failed verification (common on internal/dev self-signed servers). Click 'Trust Dev Self-Signed Cert' to keep decrypting HTTPS.",
+                                    )
+                                    .to_string()
+                                }
+                            }
                             _ => fail.hint.clone(),
                         };
 
@@ -731,34 +769,93 @@ impl TaplineApp {
                                             .flex_wrap()
                                             .items_center()
                                             .gap(px(8.0))
-                                            .child(
-                                                div()
-                                                    .id("fail-add-bypass")
-                                                    .max_w_full()
-                                                    .min_w_0()
-                                                    .overflow_hidden()
-                                                    .px(px(10.0))
-                                                    .py(px(5.0))
-                                                    .rounded(R_4)
-                                                    .cursor_pointer()
-                                                    .bg(p.danger)
-                                                    .hover(|s| s.opacity(0.9))
-                                                    .text_color(rgb(0xffffff))
-                                                    .text_size(FS_11)
-                                                    .font_weight(WEIGHT_SEMIBOLD)
-                                                    .on_click(cx.listener(
-                                                        move |this, _, _, cx| {
-                                                            this.add_host_to_ssl_bypass(&hb, cx);
-                                                        },
-                                                    ))
+                                            .map(|row| {
+                                                if is_bypassed {
+                                                    let hb_undo = hb.clone();
+                                                    row.child(
+                                                        div()
+                                                            .max_w_full()
+                                                            .min_w_0()
+                                                            .overflow_hidden()
+                                                            .px(px(10.0))
+                                                            .py(px(5.0))
+                                                            .rounded(R_4)
+                                                            .bg(p.success_soft)
+                                                            .border_1()
+                                                            .border_color(p.success.opacity(0.45))
+                                                            .text_color(p.success)
+                                                            .text_size(FS_11)
+                                                            .font_weight(WEIGHT_SEMIBOLD)
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap(px(5.0))
+                                                            .child(lucide("check").xsmall())
+                                                            .child(
+                                                                div().truncate().child(format!(
+                                                                    "{} {}",
+                                                                    tr(lang, "已加入 SSL 透传:", "SSL Bypassed:"),
+                                                                    rec.request.host
+                                                                )),
+                                                            ),
+                                                    )
                                                     .child(
-                                                        div().truncate().child(format!(
-                                                            "{} {}",
-                                                            tr(lang, "加入 SSL 透传:", "Bypass SSL:"),
-                                                            rec.request.host
-                                                        )),
-                                                    ),
-                                            ),
+                                                        div()
+                                                            .id("fail-undo-bypass")
+                                                            .flex_shrink_0()
+                                                            .px(px(9.0))
+                                                            .py(px(5.0))
+                                                            .rounded(R_4)
+                                                            .cursor_pointer()
+                                                            .bg(p.control)
+                                                            .border_1()
+                                                            .border_color(p.stroke_strong)
+                                                            .hover(|s| s.bg(p.control_hover))
+                                                            .text_color(p.ink_2)
+                                                            .text_size(FS_11)
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.remove_host_from_ssl_bypass(
+                                                                        &hb_undo,
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                            .child(tr(lang, "撤销透传", "Undo Bypass")),
+                                                    )
+                                                } else {
+                                                    row.child(
+                                                        div()
+                                                            .id("fail-add-bypass")
+                                                            .max_w_full()
+                                                            .min_w_0()
+                                                            .overflow_hidden()
+                                                            .px(px(10.0))
+                                                            .py(px(5.0))
+                                                            .rounded(R_4)
+                                                            .cursor_pointer()
+                                                            .bg(p.danger)
+                                                            .hover(|s| s.opacity(0.9))
+                                                            .text_color(rgb(0xffffff))
+                                                            .text_size(FS_11)
+                                                            .font_weight(WEIGHT_SEMIBOLD)
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.add_host_to_ssl_bypass(
+                                                                        &hb,
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                            .child(
+                                                                div().truncate().child(format!(
+                                                                    "{} {}",
+                                                                    tr(lang, "加入 SSL 透传:", "Bypass SSL:"),
+                                                                    rec.request.host
+                                                                )),
+                                                            ),
+                                                    )
+                                                }
+                                            }),
                                     )
                                 })
                                 .when(kind == FailureKind::TlsUpstreamError, |card| {
@@ -773,59 +870,177 @@ impl TaplineApp {
                                             .flex_wrap()
                                             .items_center()
                                             .gap(px(8.0))
-                                            .child(
-                                                div()
-                                                    .id("fail-allow-insecure")
-                                                    .max_w_full()
-                                                    .min_w_0()
-                                                    .overflow_hidden()
-                                                    .px(px(10.0))
-                                                    .py(px(5.0))
-                                                    .rounded(R_4)
-                                                    .cursor_pointer()
-                                                    .bg(p.accent)
-                                                    .hover(|s| s.opacity(0.9))
-                                                    .text_color(p.on_accent)
-                                                    .text_size(FS_11)
-                                                    .font_weight(WEIGHT_SEMIBOLD)
-                                                    .on_click(cx.listener(
-                                                        move |this, _, _, cx| {
-                                                            this.add_host_to_insecure_dev(&hi, cx);
-                                                        },
-                                                    ))
-                                                    .child(
-                                                        div().truncate().child(format!(
-                                                            "{} {}",
-                                                            tr(
-                                                                lang,
-                                                                "信任开发自签证书:",
-                                                                "Trust Dev Self-Signed:"
+                                            .map(|row| {
+                                                if is_trusted_insecure {
+                                                    let hi_undo = hi.clone();
+                                                    row.child(
+                                                        div()
+                                                            .max_w_full()
+                                                            .min_w_0()
+                                                            .overflow_hidden()
+                                                            .px(px(10.0))
+                                                            .py(px(5.0))
+                                                            .rounded(R_4)
+                                                            .bg(p.success_soft)
+                                                            .border_1()
+                                                            .border_color(p.success.opacity(0.45))
+                                                            .text_color(p.success)
+                                                            .text_size(FS_11)
+                                                            .font_weight(WEIGHT_SEMIBOLD)
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap(px(5.0))
+                                                            .child(lucide("check").xsmall())
+                                                            .child(
+                                                                div().truncate().child(format!(
+                                                                    "{} {}",
+                                                                    tr(
+                                                                        lang,
+                                                                        "已信任自签证书:",
+                                                                        "Trusted Self-Signed:"
+                                                                    ),
+                                                                    rec.request.host
+                                                                )),
                                                             ),
-                                                            rec.request.host
-                                                        )),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id("fail-add-bypass-upstream")
-                                                    .flex_shrink_0()
-                                                    .px(px(10.0))
-                                                    .py(px(5.0))
-                                                    .rounded(R_4)
-                                                    .cursor_pointer()
-                                                    .bg(p.control)
-                                                    .border_1()
-                                                    .border_color(p.stroke_strong)
-                                                    .hover(|s| s.bg(p.control_hover))
-                                                    .text_color(p.ink)
-                                                    .text_size(FS_11)
-                                                    .on_click(cx.listener(
-                                                        move |this, _, _, cx| {
-                                                            this.add_host_to_ssl_bypass(&hb, cx);
-                                                        },
-                                                    ))
-                                                    .child(tr(lang, "改为 SSL 透传", "Bypass SSL Instead")),
-                                            ),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id("fail-undo-insecure")
+                                                            .flex_shrink_0()
+                                                            .px(px(9.0))
+                                                            .py(px(5.0))
+                                                            .rounded(R_4)
+                                                            .cursor_pointer()
+                                                            .bg(p.control)
+                                                            .border_1()
+                                                            .border_color(p.stroke_strong)
+                                                            .hover(|s| s.bg(p.control_hover))
+                                                            .text_color(p.ink_2)
+                                                            .text_size(FS_11)
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.remove_host_from_insecure_dev(
+                                                                        &hi_undo,
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                            .child(tr(lang, "撤销信任", "Undo")),
+                                                    )
+                                                } else if is_bypassed {
+                                                    let hb_undo = hb.clone();
+                                                    row.child(
+                                                        div()
+                                                            .max_w_full()
+                                                            .min_w_0()
+                                                            .overflow_hidden()
+                                                            .px(px(10.0))
+                                                            .py(px(5.0))
+                                                            .rounded(R_4)
+                                                            .bg(p.success_soft)
+                                                            .border_1()
+                                                            .border_color(p.success.opacity(0.45))
+                                                            .text_color(p.success)
+                                                            .text_size(FS_11)
+                                                            .font_weight(WEIGHT_SEMIBOLD)
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap(px(5.0))
+                                                            .child(lucide("check").xsmall())
+                                                            .child(
+                                                                div().truncate().child(format!(
+                                                                    "{} {}",
+                                                                    tr(lang, "已加入 SSL 透传:", "SSL Bypassed:"),
+                                                                    rec.request.host
+                                                                )),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id("fail-undo-bypass-up")
+                                                            .flex_shrink_0()
+                                                            .px(px(9.0))
+                                                            .py(px(5.0))
+                                                            .rounded(R_4)
+                                                            .cursor_pointer()
+                                                            .bg(p.control)
+                                                            .border_1()
+                                                            .border_color(p.stroke_strong)
+                                                            .hover(|s| s.bg(p.control_hover))
+                                                            .text_color(p.ink_2)
+                                                            .text_size(FS_11)
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.remove_host_from_ssl_bypass(
+                                                                        &hb_undo,
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                            .child(tr(lang, "撤销透传", "Undo Bypass")),
+                                                    )
+                                                } else {
+                                                    row.child(
+                                                        div()
+                                                            .id("fail-allow-insecure")
+                                                            .max_w_full()
+                                                            .min_w_0()
+                                                            .overflow_hidden()
+                                                            .px(px(10.0))
+                                                            .py(px(5.0))
+                                                            .rounded(R_4)
+                                                            .cursor_pointer()
+                                                            .bg(p.accent)
+                                                            .hover(|s| s.opacity(0.9))
+                                                            .text_color(p.on_accent)
+                                                            .text_size(FS_11)
+                                                            .font_weight(WEIGHT_SEMIBOLD)
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.add_host_to_insecure_dev(
+                                                                        &hi,
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                            .child(
+                                                                div().truncate().child(format!(
+                                                                    "{} {}",
+                                                                    tr(
+                                                                        lang,
+                                                                        "信任开发自签证书:",
+                                                                        "Trust Dev Self-Signed:"
+                                                                    ),
+                                                                    rec.request.host
+                                                                )),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id("fail-add-bypass-upstream")
+                                                            .flex_shrink_0()
+                                                            .px(px(10.0))
+                                                            .py(px(5.0))
+                                                            .rounded(R_4)
+                                                            .cursor_pointer()
+                                                            .bg(p.control)
+                                                            .border_1()
+                                                            .border_color(p.stroke_strong)
+                                                            .hover(|s| s.bg(p.control_hover))
+                                                            .text_color(p.ink)
+                                                            .text_size(FS_11)
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.add_host_to_ssl_bypass(
+                                                                        &hb,
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                            .child(tr(lang, "改为 SSL 透传", "Bypass SSL Instead")),
+                                                    )
+                                                }
+                                            }),
                                     )
                                 }),
                         )
